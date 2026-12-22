@@ -143,7 +143,7 @@ const SEED = {
   'chest-tricep':['Barbell Bench Press','Incline Dumbbell Press','Machine Chest Fly','Tricep Pushdown','Overhead Tricep Extension','Dips'],
   'legs':        ['Back Squat','Leg Press','Romanian Deadlift','Leg Extension','Seated Leg Curl','Calf Raise'],
   'abs':         ['Cable Crunch','Hanging Leg Raise','Plank','Russian Twist','Bicycle Crunch','Ab Wheel Rollout','Decline Sit-Up'],
-  'cardio':      ['Treadmill','Bike','Rowing Machine','Elliptical','Stairmaster','Volleyball'],
+  'cardio':      ['Treadmill','Bike','Rowing Machine','Elliptical','Stairmaster','Volleyball','Bouldering'],
 };
 const demoUrl = name => `https://www.youtube.com/results?search_query=${encodeURIComponent(name+' proper form')}`;
 
@@ -230,6 +230,9 @@ function sessionMiles(sets){ return (sets||[]).reduce((a,s)=>a + (s.w||0), 0); }
 function mph(s){ return (s.r>0) ? (s.w||0)*60/s.r : 0; }
 function sessionMph(sets){ const t=sessionReps(sets); return t>0 ? sessionMiles(sets)*60/t : 0; }
 function fmtMph(p){ return (Math.round(p*10)/10).toLocaleString(undefined,{maximumFractionDigits:1}); }
+// bouldering: w = V grade, whole number V0–V17
+function isVGrade(v){ return Number.isInteger(v) && v>=0 && v<=17; }
+function topGrade(sets){ return (sets||[]).reduce((a,s)=>Math.max(a, s.w||0), 0); }
 // decimal minutes → "mm:ss" for rowing time display
 function fmtDur(min){ let m=Math.floor(min||0), s=Math.round(((min||0)-m)*60); if(s===60){m++;s=0;} return `${m}:${String(s).padStart(2,'0')}`; }
 // "mm:ss" entered as separate fields → decimal minutes stored in r
@@ -287,6 +290,23 @@ const CARDIO_MODES = {
     chartFmt: v => v.toLocaleString(),
     summary: sets => `${sessionReps(sets)} min`,
   },
+  // Bouldering: w = V grade (0 = V0, a real grade), r = minutes. Headline/chart = hardest grade.
+  climb: {
+    flag: 'climb',
+    toggleLabel: 'Climb mode — log V grade &amp; minutes, show top grade',
+    layout: 'w-r',
+    wLabel: 'Grade (V)', wPh: '3', editWLabel: 'Grade (V)', wValid: isVGrade,
+    rLabel: 'Minutes', rPh: '20',
+    chip:    s => `V${s.w} · ${s.r} min`,
+    setDesc: s => `V${s.w} for ${s.r} min`,
+    setSo:   () => '',
+    headline: sets => `V${topGrade(sets)}`,
+    headlineUnit: 'top', headlineCol: 'Top Grade',
+    chartLabel: 'Top Grade', chartColor: '#fb923c',
+    chartPt: sets => topGrade(sets),
+    chartFmt: v => `V${v}`,
+    summary: sets => `V${topGrade(sets)} top · ${sessionReps(sets)} min`,
+  },
   // Default cardio = speed/level + minutes (treadmill, elliptical, stairmaster).
   default: {
     flag: null,
@@ -317,7 +337,7 @@ const CARDIO_MODE_KEYS = Object.keys(CARDIO_MODES).filter(k => CARDIO_MODES[k].f
 // Modal log-form inputs for the active cardio mode. Layouts:
 //   r-only  — one Minutes field (sport)
 //   w-time  — Distance + Min/Sec (row, bike)
-//   w-r     — Speed/Level + Minutes (default cardio)
+//   w-r     — Speed/Level + Minutes (default cardio), or V Grade + Minutes (climb)
 function cardioLogInputsHtml(cm){
   if(cm.layout === 'r-only')
     return `<div class="field"><label>${cm.rLabel}</label><input class="num" id="in-r" type="number" inputmode="decimal" step="any" placeholder="${cm.rPh}"></div>`;
@@ -396,6 +416,7 @@ function cardioMET(name){
   if(/soccer|football(?!\s*american)/.test(n)) return 7;
   if(/basketball/.test(n)) return 6.5;
   if(/volleyball/.test(n)) return 4;          // recreational pickup; competitive ~6, beach ~8
+  if(/boulder/.test(n)) return 5.8;           // whole session incl. rest between climbs; nonstop climbing ~8
   if(/trampoline|rebound/.test(n)) return 4.5; // recreational bouncing ~3.5, vigorous workout ~6
   if(/tennis|pickleball/.test(n)) return 7;
   if(/hike|hiking/.test(n)) return 6;
@@ -548,6 +569,7 @@ async function initSync(){
   ensureAbsSeed();
   ensurePlankHold();
   ensureVolleyball();
+  ensureBouldering();
   ensureBikeMode();
   renderAll(); stampUpdated();
   renderProfileBar();   // dyn users may have changed elsewhere — refresh the dropdown
@@ -645,6 +667,17 @@ function ensureVolleyball(){
   else if(!DATA.workouts['Volleyball'].timeOnly)
     DATA.workouts['Volleyball'].timeOnly = true;          // also flag if ensureSeed just made it
   DATA._volleyballSeeded = true;
+  saveLocal();
+}
+// One-time: add Bouldering to cardio in climb mode (V grade + minutes) for existing installs. Synced flag.
+function ensureBouldering(){
+  if(DATA._boulderingSeeded) return;
+  const b = DATA.workouts['Bouldering'];
+  if(!b)
+    DATA.workouts['Bouldering'] = { group:'cardio', demo:demoUrl('Bouldering'), sessions:{}, climb:true, created:Date.now() };
+  else if(!Object.keys(b.sessions||{}).length)
+    b.climb = true;          // ensureSeed just made it; leave a hand-added one with history alone
+  DATA._boulderingSeeded = true;
   saveLocal();
 }
 
@@ -1143,8 +1176,10 @@ function parseLoggedSet(cm, hold, repsOnly, cardio){
       const rv = minSecToMin(num('in-min').value, num('in-sec').value);
       return (!isNaN(wv) && rv>0) ? {wv, rv} : bad('in-w');
     }
-    // 'w-r' — default cardio (speed/level + minutes)
+    // 'w-r' — default cardio (speed/level + minutes) or climb (V grade + minutes)
     const wv = parseFloat(num('in-w').value), rv = parseFloat(num('in-r').value);
+    if(cm.wValid && !cm.wValid(wv)) return bad('in-w');
+    if(cm.wValid && !(rv>0)) return bad('in-r');
     return (!isNaN(wv) && !isNaN(rv) && rv>0) ? {wv, rv} : bad('in-w');
   }
   // lift: weight × reps
@@ -1382,6 +1417,8 @@ function wireSetEditors(m, w){
       const i=+inp.dataset.pi, f=inp.dataset.pf, sets=w.sessions[date];
       if(!sets||!sets[i]) return;
       const v=parseFloat(inp.value);
+      const cm = groupKind(w.group)==='cardio' ? cardioMode(w) : null;
+      if(f==='w' && cm && cm.wValid && !cm.wValid(v)){ renderModal(); return; }   // invalid grade → restore the old one
       if(f==='w'){ if(isHold(w)) sets[i].w = isNaN(v)?0:v; else if(!isNaN(v)) sets[i].w=v; }   // hold weight optional → blank=bodyweight
       else if(f==='r'){ if(!isNaN(v)&&v>0) sets[i].r=v; }
       else if(f==='min'||f==='sec'){
@@ -2264,7 +2301,7 @@ async function switchProfile(target){
     DATA = profile; saveLocal();
   }
   ensureSeed(); ensureMetrics(); ensureAbsSeed();
-  ensurePlankHold(); ensureVolleyball(); ensureBikeMode();
+  ensurePlankHold(); ensureVolleyball(); ensureBouldering(); ensureBikeMode();
   renderAll(); stampUpdated();
   renderProfileBar();
   setSync('ok', 'Synced');
